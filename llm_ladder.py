@@ -15,8 +15,11 @@ Usage:
     python3 llm_ladder.py data/ladder-2026-12-22.json -o ladder.html
 """
 import argparse
+import datetime
 import html
 import json
+import math
+import re
 import sys
 
 
@@ -31,30 +34,89 @@ def load_dataset(path):
     return data
 
 
+# Metric keys end up in HTML ids and an inline onclick handler, so keep
+# them to a charset that needs no escaping in either place.
+_METRIC_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_SNAPSHOT_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_GENERATIONS = ("new", "cur", "prev")
+
+
+def _is_number(value):
+    # bool is an int subclass (True would rank as score 1) and Python's
+    # json accepts NaN/Infinity literals; neither is a real score.
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool) and math.isfinite(value))
+
+
+def _is_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
 def validate(data):
-    idx = data.get("index") or {}
+    if not isinstance(data, dict):
+        raise LadderError("dataset must be a JSON object")
+    idx = data.get("index")
+    if not isinstance(idx, dict):
+        raise LadderError("index must be an object pinning name, version "
+                          "and snapshot_date")
     for field in ("name", "version", "snapshot_date"):
-        if not idx.get(field):
+        if not _is_text(idx.get(field)):
             raise LadderError(
                 f"index.{field} is required: a score without its index "
                 "version and snapshot date is not comparable to anything")
-    metrics = data.get("metrics") or {}
-    if not metrics:
+    if not _SNAPSHOT_DATE.match(idx["snapshot_date"]):
+        raise LadderError(
+            f"index.snapshot_date {idx['snapshot_date']!r} must be an ISO "
+            "date (YYYY-MM-DD): the pin is only useful if it is exact")
+    try:
+        datetime.date.fromisoformat(idx["snapshot_date"])
+    except ValueError:
+        raise LadderError(
+            f"index.snapshot_date {idx['snapshot_date']!r} is not a real "
+            "calendar date") from None
+    noise = idx.get("noise_band")
+    if noise is not None and not (_is_number(noise) and noise >= 0):
+        raise LadderError("index.noise_band must be a non-negative number")
+    metrics = data.get("metrics")
+    if not isinstance(metrics, dict) or not metrics:
         raise LadderError("metrics must define at least one metric")
     for key, m in metrics.items():
-        if not m.get("index_version"):
+        if not _METRIC_KEY.match(key):
+            raise LadderError(
+                f"metric key {key!r} must use letters, digits, '-' or '_' "
+                "(it is embedded in the page's ids and click handlers)")
+        if not isinstance(m, dict):
+            raise LadderError(f"metric {key!r} must be an object")
+        if not _is_text(m.get("label")):
+            raise LadderError(f"metric {key!r} lacks a label")
+        if not _is_text(m.get("index_version")):
             raise LadderError(f"metric {key!r} lacks index_version")
-    models = data.get("models") or []
-    if not models:
+        scale = m.get("scale")
+        if scale is not None:
+            if (not isinstance(scale, (list, tuple)) or len(scale) != 2
+                    or not all(_is_number(v) for v in scale)
+                    or scale[0] >= scale[1]):
+                raise LadderError(
+                    f"metric {key!r} scale must be [low, high] numbers "
+                    "with low < high")
+    models = data.get("models")
+    if not isinstance(models, list) or not models:
         raise LadderError("models must be a non-empty list")
     seen = set()
     for model in models:
+        if not isinstance(model, dict):
+            raise LadderError("every model must be an object")
         name = model.get("name")
-        if not name:
+        if not _is_text(name):
             raise LadderError("every model needs a name")
         if name in seen:
             raise LadderError(f"duplicate model name: {name}")
         seen.add(name)
+        generation = model.get("generation", "cur")
+        if generation not in _GENERATIONS:
+            raise LadderError(
+                f"{name} has unknown generation {generation!r} "
+                f"(expected one of {', '.join(_GENERATIONS)})")
         # A model may carry its own index_version tag (e.g. copied from an
         # older table). If it disagrees with the dataset pin, refuse:
         # silently mixing versions is exactly the failure this tool exists
@@ -65,11 +127,22 @@ def validate(data):
                 f"{name} is tagged index {tag} but dataset pins "
                 f"{idx['version']}: scores across index versions are not "
                 "comparable, remove it or re-measure")
-        for key, value in (model.get("scores") or {}).items():
+        scores = model.get("scores") or {}
+        if not isinstance(scores, dict):
+            raise LadderError(f"{name}.scores must be an object")
+        for key, value in scores.items():
             if key not in metrics:
                 raise LadderError(f"{name} has unknown metric {key!r}")
-            if not isinstance(value, (int, float)):
-                raise LadderError(f"{name}.{key} must be a number")
+            if not _is_number(value):
+                raise LadderError(
+                    f"{name}.{key} must be a finite number")
+            scale = metrics[key].get("scale")
+            if scale is not None and not scale[0] <= value <= scale[1]:
+                # Rendering would silently clamp the bar to the scale end,
+                # hiding what is almost certainly a typo or wrong scale.
+                raise LadderError(
+                    f"{name}.{key}={value:g} is outside the metric's "
+                    f"declared scale [{scale[0]:g}, {scale[1]:g}]")
     return data
 
 

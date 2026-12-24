@@ -32,6 +32,50 @@ def test_missing_version_pin_refused():
         raise AssertionError("unpinned dataset must be refused")
 
 
+def _assert_refused(mutate):
+    bad = copy.deepcopy(DATA)
+    mutate(bad)
+    try:
+        L.validate(bad)
+    except L.LadderError:
+        return
+    raise AssertionError("malformed dataset must be refused with LadderError")
+
+
+def test_malformed_datasets_refused_cleanly():
+    # Each of these used to be accepted (silently wrong output) or crash
+    # render_html with a bare KeyError/TypeError instead of LadderError.
+    cases = [
+        lambda b: b["models"][0]["scores"].__setitem__("aa_intelligence", True),
+        lambda b: b["models"][0]["scores"].__setitem__(
+            "aa_intelligence", float("nan")),
+        lambda b: b["models"][0]["scores"].__setitem__(
+            "aa_intelligence", float("inf")),
+        # 650 on a [0, 65] scale: a typo the bar clamp used to hide
+        lambda b: b["models"][0]["scores"].__setitem__("aa_intelligence", 650),
+        lambda b: b["index"].__setitem__("snapshot_date", "yesterday"),
+        lambda b: b["index"].__setitem__("snapshot_date", "2026-02-30"),
+        lambda b: b["index"].__setitem__("noise_band", -1),
+        lambda b: b["metrics"]["aa_intelligence"].__setitem__("scale", [65, 0]),
+        lambda b: b["metrics"]["aa_intelligence"].__setitem__("scale", [0]),
+        lambda b: b["metrics"]["aa_intelligence"].pop("label"),
+        lambda b: b["models"][0].__setitem__("generation", "new "),
+        lambda b: b.__setitem__("models", {"name": "not a list"}),
+    ]
+    for mutate in cases:
+        _assert_refused(mutate)
+
+
+def test_metric_key_cannot_break_out_of_page():
+    def rename(b):
+        b["metrics"]["x');alert(1);//"] = b["metrics"].pop("aa_intelligence")
+        for m in b["models"]:
+            if "aa_intelligence" in (m.get("scores") or {}):
+                m["scores"]["x');alert(1);//"] = m["scores"].pop(
+                    "aa_intelligence")
+    _assert_refused(rename)
+
+
 def test_ranking_gap_and_noise_band():
     rows = L.rank_models(DATA, "aa_intelligence")
     assert rows[0]["name"] == "Claude Opus 5.6" and rows[0]["score"] == 65
