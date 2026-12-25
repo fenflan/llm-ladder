@@ -1,7 +1,10 @@
 import copy
+import csv
+import io
 import json
 import pathlib
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import llm_ladder as L  # noqa: E402
@@ -96,3 +99,79 @@ def test_html_carries_version_warning():
     page = L.render_html(DATA)
     assert "v5.1" in page and "版本口径警告" in page
     assert "Claude Opus 5.6" in page and "2026-12-22" in page
+
+
+def test_ties_break_by_name_not_dataset_order():
+    shuffled = copy.deepcopy(DATA)
+    shuffled["models"] = list(reversed(shuffled["models"]))
+    for metric in DATA["metrics"]:
+        assert ([r["name"] for r in L.rank_models(DATA, metric)]
+                == [r["name"] for r in L.rank_models(shuffled, metric)])
+    tied = [r["name"] for r in L.rank_models(DATA, "aa_intelligence")
+            if r["score"] == 59]
+    assert tied == sorted(tied, key=str.casefold)
+
+
+def test_export_rows_carry_the_version_pin_on_every_row():
+    rows = L.export_rows(DATA)
+    assert rows
+    for row in rows:
+        assert row["index_version"] == "v5.1"
+        assert row["snapshot_date"] == "2026-12-22"
+        assert row["index_name"] == DATA["index"]["name"]
+        assert row["metric_index_version"] == \
+            DATA["metrics"][row["metric"]]["index_version"]
+    # Export agrees with ranking, and a missing score stays missing:
+    # Opus 5.6 has no coding score, so it gets no coding row.
+    coding = [r for r in rows if r["metric"] == "aa_coding"]
+    assert [r["name"] for r in coding] == \
+        [r["name"] for r in L.rank_models(DATA, "aa_coding")]
+    assert "Claude Opus 5.6" not in [r["name"] for r in coding]
+    top = rows[0]
+    assert (top["rank"], top["name"], top["score"]) == \
+        (1, "Claude Opus 5.6", 65)
+    assert top["gap_to_above"] is None
+
+
+def test_csv_and_json_exports_round_trip():
+    parsed = list(csv.DictReader(io.StringIO(L.render_csv(DATA))))
+    assert len(parsed) == len(L.export_rows(DATA))
+    assert parsed[0]["name"] == "Claude Opus 5.6"
+    assert parsed[0]["score"] == "65" and parsed[0]["gap_to_above"] == ""
+    assert parsed[1]["gap_to_above"] == "3"
+    assert {r["same_tier_as_above"] for r in parsed} <= {"true", "false"}
+    payload = json.loads(L.render_json(DATA))
+    assert payload["index"] == {
+        "name": DATA["index"]["name"], "version": "v5.1",
+        "snapshot_date": "2026-12-22"}
+    assert payload["rows"] == L.export_rows(DATA)
+
+
+def test_csv_quotes_names_with_commas():
+    data = copy.deepcopy(DATA)
+    data["models"][0]["name"] = "Model, Mk. II"
+    parsed = list(csv.DictReader(io.StringIO(L.render_csv(data))))
+    assert parsed[0]["name"] == "Model, Mk. II"
+
+
+def test_cli_format_inference_and_explicit_format():
+    dataset = str(pathlib.Path(__file__).resolve().parents[1]
+                  / "data/ladder-2026-12-22.json")
+    with tempfile.TemporaryDirectory() as tmp:
+        csv_out = str(pathlib.Path(tmp) / "out.csv")
+        assert L.main([dataset, "-o", csv_out]) == 0
+        assert pathlib.Path(csv_out).read_text("utf-8").startswith(
+            "index_name,index_version,snapshot_date,")
+        json_out = str(pathlib.Path(tmp) / "out.txt")
+        assert L.main([dataset, "-o", json_out, "--format", "json"]) == 0
+        assert json.loads(pathlib.Path(json_out).read_text("utf-8"))["rows"]
+        html_out = str(pathlib.Path(tmp) / "out.html")
+        assert L.main([dataset, "-o", html_out]) == 0
+        assert "版本口径警告" in pathlib.Path(html_out).read_text("utf-8")
+
+
+def test_metric_buttons_expose_pressed_state():
+    page = L.render_html(DATA)
+    assert page.count('aria-pressed="true"') == 1
+    assert page.count('aria-pressed="false"') == len(DATA["metrics"]) - 1
+    assert 'aria-hidden="true"' in page  # decorative bars

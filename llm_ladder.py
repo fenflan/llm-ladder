@@ -13,12 +13,17 @@ footnote nobody reads.
 
 Usage:
     python3 llm_ladder.py data/ladder-2026-12-22.json -o ladder.html
+    python3 llm_ladder.py data/ladder-2026-12-22.json -o ladder.csv
+    python3 llm_ladder.py data/ladder-2026-12-22.json --format json
 """
 import argparse
+import csv
 import datetime
 import html
+import io
 import json
 import math
+import os
 import re
 import sys
 
@@ -161,11 +166,16 @@ def tier(score, scale_max):
 
 def rank_models(data, metric):
     """Models that have this metric, best first, with gap to the model above
-    and same-tier flag when the gap is inside the noise band."""
+    and same-tier flag when the gap is inside the noise band.
+
+    Ties break by name, not by dataset order, so the same scores always
+    render and export in the same order however the JSON was assembled —
+    snapshot diffs then show score changes, not reshuffling."""
     noise = (data["index"].get("noise_band") or 0)
     rows = [m for m in data["models"]
             if metric in (m.get("scores") or {})]
-    rows.sort(key=lambda m: m["scores"][metric], reverse=True)
+    rows.sort(key=lambda m: (-m["scores"][metric],
+                             m["name"].casefold(), m["name"]))
     out = []
     for i, m in enumerate(rows):
         score = m["scores"][metric]
@@ -180,6 +190,71 @@ def rank_models(data, metric):
             "same_tier_as_above": gap is not None and gap <= noise,
         })
     return out
+
+
+EXPORT_FIELDS = (
+    "index_name", "index_version", "snapshot_date",
+    "metric", "metric_label", "metric_index_version",
+    "rank", "name", "family", "generation", "score",
+    "gap_to_above", "same_tier_as_above", "tier",
+)
+
+
+def export_rows(data):
+    """One flat row per (metric, ranked model), for CSV/JSON export.
+
+    Every row repeats the index name, version and snapshot date. A bare
+    score column copied into a spreadsheet is exactly how cross-version
+    comparisons happen, so the pin travels with each number, not just in
+    a header someone can delete. Models without a score for a metric get
+    no row for it — absence stays absence, never a filled-in old score."""
+    idx = data["index"]
+    rows = []
+    for key, meta in data["metrics"].items():
+        hi = meta.get("scale", [0, 100])[1]
+        for r in rank_models(data, key):
+            rows.append({
+                "index_name": idx["name"],
+                "index_version": idx["version"],
+                "snapshot_date": idx["snapshot_date"],
+                "metric": key,
+                "metric_label": meta["label"],
+                "metric_index_version": meta["index_version"],
+                "rank": r["rank"],
+                "name": r["name"],
+                "family": r["family"],
+                "generation": r["generation"],
+                "score": r["score"],
+                "gap_to_above": r["gap_to_above"],
+                "same_tier_as_above": r["same_tier_as_above"],
+                "tier": tier(r["score"], hi),
+            })
+    return rows
+
+
+def render_csv(data):
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=EXPORT_FIELDS,
+                            lineterminator="\n")
+    writer.writeheader()
+    for row in export_rows(data):
+        writer.writerow({
+            **row,
+            "gap_to_above": ("" if row["gap_to_above"] is None
+                             else row["gap_to_above"]),
+            "same_tier_as_above": str(row["same_tier_as_above"]).lower(),
+        })
+    return buf.getvalue()
+
+
+def render_json(data):
+    idx = data["index"]
+    return json.dumps({
+        "title": data.get("title", "LLM Ladder"),
+        "index": {k: idx[k] for k in
+                  ("name", "version", "snapshot_date") if k in idx},
+        "rows": export_rows(data),
+    }, ensure_ascii=False, indent=2) + "\n"
 
 
 BAND = {"S": "#b3392e", "A": "#d97a26", "B": "#1f8a70",
@@ -207,7 +282,10 @@ def render_html(data):
                 f'<div class="row"><span class="rank">{r["rank"]}</span>'
                 f'<span class="name">{html.escape(r["name"])}'
                 f'{" <em>" + gen + "</em>" if gen else ""}</span>'
-                f'<span class="bar"><i style="width:{pct:.1f}%;'
+                # The bar repeats the score printed next to it; hide the
+                # decoration from assistive tech instead of announcing it.
+                f'<span class="bar" aria-hidden="true">'
+                f'<i style="width:{pct:.1f}%;'
                 f'background:{BAND[t]}"></i></span>'
                 f'<span class="score">{r["score"]:g}</span>{gap}'
                 f'<span class="tier">{t}</span></div>')
@@ -219,7 +297,9 @@ def render_html(data):
             f'{len(rows)} 个模型有此分（无分不显示，不拿旧版凑数）</p>'
             + "".join(bars) + "</section>")
         buttons.append(
-            f'<button onclick="show(\'{key}\')">'
+            f'<button type="button" data-metric="{key}" '
+            f'aria-pressed="{"true" if n == 0 else "false"}" '
+            f'onclick="show(\'{key}\')">'
             f'{html.escape(meta["label"])}</button>')
     notes = html.escape(idx.get("notes", ""))
     source = html.escape(idx.get("source", ""))
@@ -243,33 +323,48 @@ body{{font-family:system-ui,sans-serif;max-width:880px;margin:2rem auto;padding:
 <p class="meta">主尺：{html.escape(str(idx['name']))} <b>{html.escape(str(idx['version']))}</b>
 · 快照 {html.escape(str(idx['snapshot_date']))} · {source}</p>
 <div class="warn"><b>版本口径警告：</b>{notes}</div>
-<p>{''.join(buttons)}</p>
+<p role="group" aria-label="指标切换">{''.join(buttons)}</p>
 {''.join(sections)}
 <script>
 function show(k){{document.querySelectorAll('section').forEach(s=>s.style.display='none');
-document.getElementById('m-'+k).style.display='';}}
+document.getElementById('m-'+k).style.display='';
+document.querySelectorAll('button[data-metric]').forEach(
+b=>b.setAttribute('aria-pressed',b.dataset.metric===k?'true':'false'));}}
 </script>
 </body></html>
 """
 
 
+_RENDERERS = {"html": render_html, "csv": render_csv, "json": render_json}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("dataset", help="ladder JSON dataset")
-    ap.add_argument("-o", "--output", default="ladder.html")
+    ap.add_argument("-o", "--output",
+                    help="output file (default ladder.<format>)")
+    ap.add_argument("--format", choices=sorted(_RENDERERS),
+                    help="output format; default: inferred from the "
+                         "-o extension, else html")
     args = ap.parse_args(argv)
+    fmt = args.format
+    if fmt is None and args.output:
+        ext = os.path.splitext(args.output)[1].lstrip(".").lower()
+        fmt = ext if ext in _RENDERERS else "html"
+    fmt = fmt or "html"
+    output = args.output or f"ladder.{fmt}"
     try:
         data = load_dataset(args.dataset)
     except (LadderError, json.JSONDecodeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    page = render_html(data)
-    with open(args.output, "w", encoding="utf-8") as f:
+    page = _RENDERERS[fmt](data)
+    with open(output, "w", encoding="utf-8") as f:
         f.write(page)
     idx = data["index"]
-    print(f"{args.output}: {len(data['models'])} models, "
+    print(f"{output}: {len(data['models'])} models, "
           f"{idx['name']} {idx['version']} @ {idx['snapshot_date']}, "
-          f"{len(page)} bytes")
+          f"{len(page.encode('utf-8'))} bytes")
     return 0
 
 

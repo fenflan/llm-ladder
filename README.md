@@ -25,10 +25,16 @@ crosshair-intelligence、llm-model-ranker 做多榜聚合；modelrank 是 CLI �
 
 ```bash
 python3 llm_ladder.py data/ladder-2026-12-22.json -o ladder.html
+python3 llm_ladder.py data/ladder-2026-12-22.json -o ladder.csv   # 或 --format json
 ```
 
 打开 `ladder.html` 即可：多指标切换（综合/编码/人类偏好）、条长∝分数、
 每行标与上一名的分差、噪声带内标「≈同档」、无分的模型不显示（不拿旧版凑数）。
+同分按名称排序，与 JSON 里模型的书写顺序无关，快照 diff 只反映分数变化。
+
+CSV/JSON 导出（`--format csv|json`，或由 `-o` 扩展名推断）：每个指标×模型一行
+（排名/分数/与上一名分差/同档标记/tier），**每行都重复带指数名+版本+快照日期**——
+裸分数列贴进表格正是跨版误比的来源，口径必须跟数字一起走；无分的模型不生成行。
 
 ## 数据格式 / Dataset format
 
