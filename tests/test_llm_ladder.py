@@ -170,6 +170,18 @@ def test_cli_format_inference_and_explicit_format():
         assert "版本口径警告" in pathlib.Path(html_out).read_text("utf-8")
 
 
+def test_tier_uses_position_within_declared_scale():
+    # Arena Elo scale is [1400, 1550]: tier must follow the bar-length
+    # ratio (score - lo) / (hi - lo), not score / hi, which put every
+    # Elo model in tier S regardless of its bar.
+    assert L.tier(1526, 1550, 1400) == "A"   # 126/150 = 0.84
+    assert L.tier(1472, 1550, 1400) == "C"   # 72/150 = 0.48
+    elo = [r for r in L.export_rows(DATA) if r["metric"] == "arena_elo"]
+    assert [r["tier"] for r in elo] == ["A", "A", "B", "C", "C"]
+    # Zero-based scales are unchanged by the scale_min parameter.
+    assert L.tier(65, 65) == "S" and L.tier(34, 65) == "C"
+
+
 def test_metric_buttons_expose_pressed_state():
     page = L.render_html(DATA)
     assert page.count('aria-pressed="true"') == 1

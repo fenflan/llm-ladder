@@ -151,8 +151,12 @@ def validate(data):
     return data
 
 
-def tier(score, scale_max):
-    r = score / scale_max if scale_max else 0
+def tier(score, scale_max, scale_min=0):
+    # Position within the declared scale, the same ratio the bar length
+    # uses. Dividing by scale_max alone put every Arena Elo model
+    # (scale [1400, 1550]) in tier S however short its bar was.
+    span = scale_max - scale_min
+    r = (score - scale_min) / span if span else 0
     if r >= 0.85:
         return "S"
     if r >= 0.70:
@@ -211,7 +215,7 @@ def export_rows(data):
     idx = data["index"]
     rows = []
     for key, meta in data["metrics"].items():
-        hi = meta.get("scale", [0, 100])[1]
+        lo, hi = meta.get("scale", [0, 100])
         for r in rank_models(data, key):
             rows.append({
                 "index_name": idx["name"],
@@ -227,7 +231,7 @@ def export_rows(data):
                 "score": r["score"],
                 "gap_to_above": r["gap_to_above"],
                 "same_tier_as_above": r["same_tier_as_above"],
-                "tier": tier(r["score"], hi),
+                "tier": tier(r["score"], hi, lo),
             })
     return rows
 
@@ -273,7 +277,7 @@ def render_html(data):
         bars = []
         for r in rows:
             pct = max(0.0, min(100.0, (r["score"] - lo) / (hi - lo) * 100))
-            t = tier(r["score"], hi)
+            t = tier(r["score"], hi, lo)
             gap = "" if r["gap_to_above"] is None else (
                 f'<span class="gap">−{r["gap_to_above"]:g}'
                 f'{" ≈同档" if r["same_tier_as_above"] else ""}</span>')
