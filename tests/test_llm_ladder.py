@@ -64,6 +64,12 @@ def test_malformed_datasets_refused_cleanly():
         lambda b: b["metrics"]["aa_intelligence"].pop("label"),
         lambda b: b["models"][0].__setitem__("generation", "new "),
         lambda b: b.__setitem__("models", {"name": "not a list"}),
+        # Optional text fields render_html escapes / export copies: a
+        # non-string used to pass validation, then crash with AttributeError
+        lambda b: b.__setitem__("title", 123),
+        lambda b: b["index"].__setitem__("notes", 123),
+        lambda b: b["index"].__setitem__("source", ["not", "text"]),
+        lambda b: b["models"][0].__setitem__("family", 123),
     ]
     for mutate in cases:
         _assert_refused(mutate)
@@ -152,6 +158,24 @@ def test_csv_quotes_names_with_commas():
     data["models"][0]["name"] = "Model, Mk. II"
     parsed = list(csv.DictReader(io.StringIO(L.render_csv(data))))
     assert parsed[0]["name"] == "Model, Mk. II"
+
+
+def test_csv_neutralizes_spreadsheet_formulas():
+    # Datasets get shared and the CSV gets opened in a spreadsheet: a
+    # model named "=HYPERLINK(...)" must land as text, not a live formula.
+    data = copy.deepcopy(DATA)
+    data["models"][0]["name"] = '=HYPERLINK("https://evil.example","x")'
+    data["models"][0]["family"] = "+2+2"
+    data["metrics"]["aa_intelligence"]["label"] = "@SUM(A1:A9)"
+    data["index"]["name"] = " -2+2"  # leading space does not defuse Excel
+    parsed = list(csv.DictReader(io.StringIO(L.render_csv(data))))
+    assert parsed[0]["name"].startswith("'=")
+    assert parsed[0]["family"] == "'+2+2"
+    assert parsed[0]["metric_label"] == "'@SUM(A1:A9)"
+    assert parsed[0]["index_name"] == "' -2+2"
+    # JSON is data, not a spreadsheet: values stay byte-for-byte raw.
+    payload = json.loads(L.render_json(data))
+    assert payload["rows"][0]["name"].startswith("=HYPERLINK")
 
 
 def test_cli_format_inference_and_explicit_format():

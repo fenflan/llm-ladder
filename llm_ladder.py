@@ -82,6 +82,15 @@ def validate(data):
     noise = idx.get("noise_band")
     if noise is not None and not (_is_number(noise) and noise >= 0):
         raise LadderError("index.noise_band must be a non-negative number")
+    # Optional text fields are escaped/copied verbatim by the renderers;
+    # a non-string here used to pass validation then crash render_html
+    # with a bare AttributeError instead of a clean refusal.
+    for field in ("title",):
+        if field in data and not isinstance(data[field], str):
+            raise LadderError(f"{field} must be a string")
+    for field in ("notes", "source"):
+        if field in idx and not isinstance(idx[field], str):
+            raise LadderError(f"index.{field} must be a string")
     metrics = data.get("metrics")
     if not isinstance(metrics, dict) or not metrics:
         raise LadderError("metrics must define at least one metric")
@@ -117,6 +126,8 @@ def validate(data):
         if name in seen:
             raise LadderError(f"duplicate model name: {name}")
         seen.add(name)
+        if "family" in model and not isinstance(model["family"], str):
+            raise LadderError(f"{name}.family must be a string")
         generation = model.get("generation", "cur")
         if generation not in _GENERATIONS:
             raise LadderError(
@@ -236,6 +247,18 @@ def export_rows(data):
     return rows
 
 
+def _csv_safe(value):
+    # Datasets get shared and the CSV gets opened in a spreadsheet, where
+    # a cell starting with = + - @ (even after leading spaces) is a live
+    # formula, not text. Prefixing an apostrophe forces text in Excel /
+    # Sheets / LibreOffice. JSON export stays raw: it is data, and its
+    # consumers do not evaluate it.
+    if isinstance(value, str) and value.lstrip(" \t")[:1] in (
+            "=", "+", "-", "@", "|", "%"):
+        return "'" + value
+    return value
+
+
 def render_csv(data):
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=EXPORT_FIELDS,
@@ -243,7 +266,7 @@ def render_csv(data):
     writer.writeheader()
     for row in export_rows(data):
         writer.writerow({
-            **row,
+            **{k: _csv_safe(v) for k, v in row.items()},
             "gap_to_above": ("" if row["gap_to_above"] is None
                              else row["gap_to_above"]),
             "same_tier_as_above": str(row["same_tier_as_above"]).lower(),
