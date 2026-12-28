@@ -32,9 +32,27 @@ class LadderError(ValueError):
     pass
 
 
+def _no_duplicate_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            # json.load silently keeps the last duplicate, so a dataset
+            # carrying both "version": "v5.1" and "version": "v5.0.1"
+            # (or two scores for one metric) would render whichever came
+            # last with no sign the file disagreed with itself.
+            raise LadderError(
+                f"duplicate key {key!r} in dataset JSON: refusing to "
+                "guess which value was meant")
+        obj[key] = value
+    return obj
+
+
 def load_dataset(path):
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f, object_pairs_hook=_no_duplicate_keys)
+    except UnicodeDecodeError as e:
+        raise LadderError(f"dataset is not valid UTF-8: {e}") from None
     validate(data)
     return data
 
@@ -249,11 +267,11 @@ def export_rows(data):
 
 def _csv_safe(value):
     # Datasets get shared and the CSV gets opened in a spreadsheet, where
-    # a cell starting with = + - @ (even after leading spaces) is a live
+    # a cell starting with = + - @ (even after leading whitespace) is a live
     # formula, not text. Prefixing an apostrophe forces text in Excel /
     # Sheets / LibreOffice. JSON export stays raw: it is data, and its
     # consumers do not evaluate it.
-    if isinstance(value, str) and value.lstrip(" \t")[:1] in (
+    if isinstance(value, str) and value.lstrip(" \t\r\n\v\f\u00a0")[:1] in (
             "=", "+", "-", "@", "|", "%"):
         return "'" + value
     return value

@@ -60,7 +60,9 @@ CSV/JSON 导出（`--format csv|json`，或由 `-o` 扩展名推断）：每个�
 - `index.name/version/snapshot_date` 必填，缺一拒绝生成。
 - 模型可带 `index_version` 标签；与数据集钉住的版本不一致直接报错拒绝。
 - 每个指标必须标自己的 `index_version`（不同方向不同尺，不跨尺比）。
-- 未知指标、重复模型名、非数字分数一律报错。
+- 未知指标、重复模型名、非数字分数一律报错。JSON 里重复的键（如同一文件
+  同时钉两个 `version`）也拒绝——不按「最后一个为准」静默渲染；文件不是
+  合法 UTF-8 时同样给出清晰错误，不抛 traceback。
 - 畸形数据在生成前统一以清晰错误拒绝，不带病渲染：`snapshot_date` 须为
   真实 ISO 日期（YYYY-MM-DD）；分数须为有限数字（bool/NaN/Inf 不算分）且
   落在指标声明的 `scale` 内（超出多半是笔误，不靠条长钳制掩盖）；`scale`

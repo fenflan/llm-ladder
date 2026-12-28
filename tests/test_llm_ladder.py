@@ -173,9 +173,46 @@ def test_csv_neutralizes_spreadsheet_formulas():
     assert parsed[0]["family"] == "'+2+2"
     assert parsed[0]["metric_label"] == "'@SUM(A1:A9)"
     assert parsed[0]["index_name"] == "' -2+2"
+    # Other leading whitespace does not defuse it either.
+    for prefix in ("\t", "\r", "\n", "\u00a0"):
+        assert L._csv_safe(prefix + "=2+2") == "'" + prefix + "=2+2"
+    assert L._csv_safe("plain text") == "plain text"
     # JSON is data, not a spreadsheet: values stay byte-for-byte raw.
     payload = json.loads(L.render_json(data))
     assert payload["rows"][0]["name"].startswith("=HYPERLINK")
+
+
+def test_duplicate_json_keys_refused_not_last_wins():
+    # json.load keeps the last duplicate silently: a file pinning both
+    # v5.1 and v5.0.1 (or two scores for one metric) used to render
+    # whichever came last, defeating the version pin.
+    raw = json.dumps(DATA).replace(
+        '"version": "v5.1"', '"version": "v5.1", "version": "v5.0.1"', 1)
+    assert raw.count('"version"') > json.dumps(DATA).count('"version"')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "dup.json"
+        path.write_text(raw, "utf-8")
+        try:
+            L.load_dataset(str(path))
+        except L.LadderError as e:
+            assert "duplicate key" in str(e)
+        else:
+            raise AssertionError("duplicate keys must be refused")
+        assert L.main([str(path), "-o", str(pathlib.Path(tmp) / "o.html")]) == 1
+
+
+def test_invalid_utf8_dataset_refused_cleanly():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "bad.json"
+        path.write_bytes(b"\xff\xfe{}")
+        try:
+            L.load_dataset(str(path))
+        except L.LadderError as e:
+            assert "UTF-8" in str(e)
+        else:
+            raise AssertionError("invalid UTF-8 must raise LadderError")
+        # CLI reports it as an error, not a traceback.
+        assert L.main([str(path), "-o", str(pathlib.Path(tmp) / "o.html")]) == 1
 
 
 def test_cli_format_inference_and_explicit_format():
