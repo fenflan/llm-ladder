@@ -67,8 +67,16 @@ _GENERATIONS = ("new", "cur", "prev")
 def _is_number(value):
     # bool is an int subclass (True would rank as score 1) and Python's
     # json accepts NaN/Infinity literals; neither is a real score.
-    return (isinstance(value, (int, float))
-            and not isinstance(value, bool) and math.isfinite(value))
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        # A JSON integer with hundreds of digits is a valid int but
+        # math.isfinite() raises OverflowError converting it to float,
+        # and the renderers' float arithmetic would too. No real score,
+        # scale bound or noise band is anywhere near that range.
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _is_text(value):

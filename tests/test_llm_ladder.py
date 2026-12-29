@@ -70,6 +70,14 @@ def test_malformed_datasets_refused_cleanly():
         lambda b: b["index"].__setitem__("notes", 123),
         lambda b: b["index"].__setitem__("source", ["not", "text"]),
         lambda b: b["models"][0].__setitem__("family", 123),
+        # A 400-digit JSON integer overflowed math.isfinite() with a bare
+        # OverflowError traceback instead of a clean refusal; same for a
+        # huge scale bound or noise band.
+        lambda b: b["models"][0]["scores"].__setitem__(
+            "aa_intelligence", 10 ** 400),
+        lambda b: b["metrics"]["aa_intelligence"].__setitem__(
+            "scale", [0, 10 ** 400]),
+        lambda b: b["index"].__setitem__("noise_band", 10 ** 400),
     ]
     for mutate in cases:
         _assert_refused(mutate)
@@ -212,6 +220,21 @@ def test_invalid_utf8_dataset_refused_cleanly():
         else:
             raise AssertionError("invalid UTF-8 must raise LadderError")
         # CLI reports it as an error, not a traceback.
+        assert L.main([str(path), "-o", str(pathlib.Path(tmp) / "o.html")]) == 1
+
+
+def test_huge_integer_score_in_file_refused_cleanly():
+    raw = json.dumps(DATA).replace(
+        '"aa_intelligence": 65', '"aa_intelligence": 1' + "0" * 400, 1)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "huge.json"
+        path.write_text(raw, "utf-8")
+        try:
+            L.load_dataset(str(path))
+        except L.LadderError:
+            pass
+        else:
+            raise AssertionError("huge integer score must be refused")
         assert L.main([str(path), "-o", str(pathlib.Path(tmp) / "o.html")]) == 1
 
 
