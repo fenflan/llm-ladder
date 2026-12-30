@@ -78,9 +78,35 @@ def test_malformed_datasets_refused_cleanly():
         lambda b: b["metrics"]["aa_intelligence"].__setitem__(
             "scale", [0, 10 ** 400]),
         lambda b: b["index"].__setitem__("noise_band", 10 ** 400),
+        # Falsy non-object scores used to be swallowed by `or {}`: the
+        # model silently vanished from every metric, indistinguishable
+        # from legitimately having no score. Only a missing key is that.
+        lambda b: b["models"][0].__setitem__("scores", []),
+        lambda b: b["models"][0].__setitem__("scores", 0),
+        lambda b: b["models"][0].__setitem__("scores", False),
+        lambda b: b["models"][0].__setitem__("scores", ""),
+        lambda b: b["models"][0].__setitem__("scores", None),
+        # A present-but-falsy index_version tag skipped the version-pin
+        # check entirely (`if tag and ...`).
+        lambda b: b["models"][0].__setitem__("index_version", 0),
+        lambda b: b["models"][0].__setitem__("index_version", ""),
+        lambda b: b["models"][0].__setitem__("index_version", None),
+        lambda b: b["models"][0].__setitem__("index_version", False),
     ]
     for mutate in cases:
         _assert_refused(mutate)
+
+
+def test_missing_scores_key_and_matching_tag_still_accepted():
+    # The falsy-scores refusal must not overreach: no scores key at all
+    # still means "no score" (excluded, not faked), and a tag that
+    # matches the dataset pin is fine.
+    data = copy.deepcopy(DATA)
+    del data["models"][0]["scores"]
+    data["models"][1]["index_version"] = "v5.1"
+    L.validate(data)
+    names = [r["name"] for r in L.rank_models(data, "aa_intelligence")]
+    assert "Claude Opus 5.6" not in names
 
 
 def test_metric_key_cannot_break_out_of_page():

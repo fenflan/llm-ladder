@@ -162,14 +162,25 @@ def validate(data):
         # A model may carry its own index_version tag (e.g. copied from an
         # older table). If it disagrees with the dataset pin, refuse:
         # silently mixing versions is exactly the failure this tool exists
-        # to prevent.
-        tag = model.get("index_version")
-        if tag and tag != idx["version"]:
-            raise LadderError(
-                f"{name} is tagged index {tag} but dataset pins "
-                f"{idx['version']}: scores across index versions are not "
-                "comparable, remove it or re-measure")
-        scores = model.get("scores") or {}
+        # to prevent. A present-but-falsy tag (0, "", null) is malformed,
+        # not "no tag": `if tag and ...` let it skip the check entirely.
+        if "index_version" in model:
+            tag = model["index_version"]
+            if not _is_text(tag):
+                raise LadderError(
+                    f"{name}.index_version must be a non-empty string "
+                    "when present")
+            if tag != idx["version"]:
+                raise LadderError(
+                    f"{name} is tagged index {tag} but dataset pins "
+                    f"{idx['version']}: scores across index versions are "
+                    "not comparable, remove it or re-measure")
+        # Likewise `model.get("scores") or {}` turned a malformed falsy
+        # scores ([], 0, false, "", null — e.g. a generator emitting []
+        # for "no scores") into an empty object, so the model silently
+        # vanished from every metric, indistinguishable from a model
+        # that legitimately has no score. Only a missing key means that.
+        scores = model.get("scores", {})
         if not isinstance(scores, dict):
             raise LadderError(f"{name}.scores must be an object")
         for key, value in scores.items():
