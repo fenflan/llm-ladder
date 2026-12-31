@@ -58,9 +58,13 @@ def load_dataset(path):
 
 
 # Metric keys end up in HTML ids and an inline onclick handler, so keep
-# them to a charset that needs no escaping in either place.
-_METRIC_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-_SNAPSHOT_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# them to a charset that needs no escaping in either place. These are
+# matched with fullmatch(), not ^...$ + match(): in Python "$" also
+# matches just before a trailing newline, so "aa_intelligence\n" passed
+# the charset check and rendered onclick="show('aa_intelligence<LF>')" —
+# a literal newline inside a JS string, which kills metric switching.
+_METRIC_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+_SNAPSHOT_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _GENERATIONS = ("new", "cur", "prev")
 
 
@@ -95,7 +99,7 @@ def validate(data):
             raise LadderError(
                 f"index.{field} is required: a score without its index "
                 "version and snapshot date is not comparable to anything")
-    if not _SNAPSHOT_DATE.match(idx["snapshot_date"]):
+    if not _SNAPSHOT_DATE.fullmatch(idx["snapshot_date"]):
         raise LadderError(
             f"index.snapshot_date {idx['snapshot_date']!r} must be an ISO "
             "date (YYYY-MM-DD): the pin is only useful if it is exact")
@@ -121,7 +125,7 @@ def validate(data):
     if not isinstance(metrics, dict) or not metrics:
         raise LadderError("metrics must define at least one metric")
     for key, m in metrics.items():
-        if not _METRIC_KEY.match(key):
+        if not _METRIC_KEY.fullmatch(key):
             raise LadderError(
                 f"metric key {key!r} must use letters, digits, '-' or '_' "
                 "(it is embedded in the page's ids and click handlers)")

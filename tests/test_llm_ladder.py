@@ -119,6 +119,32 @@ def test_metric_key_cannot_break_out_of_page():
     _assert_refused(rename)
 
 
+def test_trailing_newline_does_not_sneak_past_anchored_patterns():
+    # "$" in a Python regex also matches just before a trailing newline,
+    # so ^...$ + match() accepted the metric key "aa_intelligence\n".
+    # Rendered, that put a literal newline inside the onclick JS string
+    # (show('aa_intelligence<LF>')), a syntax error that killed metric
+    # switching for the whole page. fullmatch() closes the hole; the
+    # snapshot-date pattern gets the same treatment so a newline-suffixed
+    # date is refused as malformed, not misreported as a calendar error.
+    def rename(b):
+        b["metrics"]["aa_intelligence\n"] = b["metrics"].pop(
+            "aa_intelligence")
+        for m in b["models"]:
+            if "aa_intelligence" in (m.get("scores") or {}):
+                m["scores"]["aa_intelligence\n"] = m["scores"].pop(
+                    "aa_intelligence")
+    _assert_refused(rename)
+    bad = copy.deepcopy(DATA)
+    bad["index"]["snapshot_date"] = "2026-12-22\n"
+    try:
+        L.validate(bad)
+    except L.LadderError as e:
+        assert "must be an ISO date" in str(e)
+    else:
+        raise AssertionError("newline-suffixed snapshot_date must be refused")
+
+
 def test_ranking_gap_and_noise_band():
     rows = L.rank_models(DATA, "aa_intelligence")
     assert rows[0]["name"] == "Claude Opus 5.6" and rows[0]["score"] == 65
