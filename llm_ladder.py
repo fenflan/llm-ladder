@@ -421,14 +421,29 @@ def main(argv=None):
         fmt = ext if ext in _RENDERERS else "html"
     fmt = fmt or "html"
     output = args.output or f"ladder.{fmt}"
+    # The dataset is the source of truth and the export is derived from
+    # it, so writing over the input (easy to do by accident: the JSON
+    # export shares the .json extension) would destroy the pinned
+    # scores and leave only the flattened rows. Refuse, including via
+    # a symlink or hard link to the same file.
+    if (os.path.realpath(output) == os.path.realpath(args.dataset)
+            or (os.path.exists(output) and os.path.exists(args.dataset)
+                and os.path.samefile(output, args.dataset))):
+        print(f"error: output {output!r} is the input dataset; "
+              "refusing to overwrite it", file=sys.stderr)
+        return 1
     try:
         data = load_dataset(args.dataset)
     except (LadderError, json.JSONDecodeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     page = _RENDERERS[fmt](data)
-    with open(output, "w", encoding="utf-8") as f:
-        f.write(page)
+    try:
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(page)
+    except OSError as e:
+        print(f"error: cannot write {output!r}: {e}", file=sys.stderr)
+        return 1
     idx = data["index"]
     print(f"{output}: {len(data['models'])} models, "
           f"{idx['name']} {idx['version']} @ {idx['snapshot_date']}, "

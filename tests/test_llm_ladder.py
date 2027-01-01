@@ -323,3 +323,45 @@ def test_metric_buttons_expose_pressed_state():
     assert page.count('aria-pressed="true"') == 1
     assert page.count('aria-pressed="false"') == len(DATA["metrics"]) - 1
     assert 'aria-hidden="true"' in page  # decorative bars
+
+
+def test_output_must_not_overwrite_input_dataset():
+    # The JSON export shares the dataset's .json extension, so
+    # `-o <the dataset itself>` used to succeed (rc 0) and replace the
+    # pinned source scores with the flattened export rows. Refuse,
+    # including through a symlink or hard link to the same file, and
+    # leave the dataset byte-for-byte intact.
+    import os
+    import shutil
+    src = (pathlib.Path(__file__).resolve().parents[1]
+           / "data/ladder-2026-12-22.json")
+    with tempfile.TemporaryDirectory() as tmp:
+        dataset = pathlib.Path(tmp) / "data.json"
+        shutil.copy(src, dataset)
+        before = dataset.read_bytes()
+        assert L.main([str(dataset), "-o", str(dataset)]) == 1
+        assert L.main([str(dataset), "-o",
+                       str(pathlib.Path(tmp) / "." / "data.json")]) == 1
+        link = pathlib.Path(tmp) / "link.json"
+        os.symlink(dataset, link)
+        assert L.main([str(dataset), "-o", str(link)]) == 1
+        hard = pathlib.Path(tmp) / "hard.json"
+        os.link(dataset, hard)
+        assert L.main([str(dataset), "-o", str(hard)]) == 1
+        assert dataset.read_bytes() == before
+        # A distinct output path still works.
+        out = pathlib.Path(tmp) / "out.json"
+        assert L.main([str(dataset), "-o", str(out)]) == 0
+        assert dataset.read_bytes() == before
+
+
+def test_unwritable_output_refused_cleanly():
+    # A nonexistent output directory (or a directory as the output)
+    # used to escape main() as a bare OSError traceback; the CLI should
+    # report it and return 1 like every other refusal.
+    dataset = str(pathlib.Path(__file__).resolve().parents[1]
+                  / "data/ladder-2026-12-22.json")
+    with tempfile.TemporaryDirectory() as tmp:
+        missing_dir = str(pathlib.Path(tmp) / "nope" / "out.html")
+        assert L.main([dataset, "-o", missing_dir]) == 1
+        assert L.main([dataset, "-o", tmp]) == 1
