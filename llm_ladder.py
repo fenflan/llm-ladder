@@ -248,6 +248,16 @@ def rank_models(data, metric):
     return out
 
 
+def _scale(meta):
+    # validate() treats an explicit null scale as "no scale declared"
+    # (likewise noise_band), but meta.get("scale", [0, 100]) returns
+    # None for a present null, so unpacking it crashed every renderer
+    # on a dataset validation had accepted. Null and missing must mean
+    # the same default here.
+    scale = meta.get("scale")
+    return (0, 100) if scale is None else scale
+
+
 EXPORT_FIELDS = (
     "index_name", "index_version", "snapshot_date",
     "metric", "metric_label", "metric_index_version",
@@ -267,7 +277,7 @@ def export_rows(data):
     idx = data["index"]
     rows = []
     for key, meta in data["metrics"].items():
-        lo, hi = meta.get("scale", [0, 100])
+        lo, hi = _scale(meta)
         for r in rank_models(data, key):
             rows.append({
                 "index_name": idx["name"],
@@ -336,7 +346,7 @@ def render_html(data):
     sections = []
     buttons = []
     for n, (key, meta) in enumerate(metrics.items()):
-        lo, hi = meta.get("scale", [0, 100])
+        lo, hi = _scale(meta)
         rows = rank_models(data, key)
         bars = []
         for r in rows:

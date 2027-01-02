@@ -355,6 +355,31 @@ def test_output_must_not_overwrite_input_dataset():
         assert dataset.read_bytes() == before
 
 
+def test_null_scale_means_default_scale_like_missing():
+    # validate() treats an explicit null scale as "no scale declared"
+    # (same as noise_band: null), but the renderers used
+    # meta.get("scale", [0, 100]), which returns None for a present
+    # null, so unpacking crashed every renderer with a bare TypeError
+    # (and the CLI with a traceback) on a dataset validation accepted.
+    # A generator emitting "scale": null for an unscaled metric must
+    # render exactly like omitting the key.
+    nulled = copy.deepcopy(DATA)
+    nulled["metrics"]["aa_intelligence"]["scale"] = None
+    missing = copy.deepcopy(DATA)
+    del missing["metrics"]["aa_intelligence"]["scale"]
+    L.validate(nulled)
+    assert L.export_rows(nulled) == L.export_rows(missing)
+    assert L.render_html(nulled) == L.render_html(missing)
+    assert L.render_csv(nulled) == L.render_csv(missing)
+    assert L.render_json(nulled) == L.render_json(missing)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "null-scale.json"
+        path.write_text(json.dumps(nulled), "utf-8")
+        out = pathlib.Path(tmp) / "out.html"
+        assert L.main([str(path), "-o", str(out)]) == 0
+        assert "Claude Opus 5.6" in out.read_text("utf-8")
+
+
 def test_unwritable_output_refused_cleanly():
     # A nonexistent output directory (or a directory as the output)
     # used to escape main() as a bare OSError traceback; the CLI should
